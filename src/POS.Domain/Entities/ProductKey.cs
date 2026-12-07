@@ -7,7 +7,8 @@ public enum ProductKeyStatus
     Available = 0,
     Active = 1,
     Suspended = 2,
-    Expired = 3
+    Expired = 3,
+    SyncBlocked = 4
 }
 
 /// <summary>
@@ -67,6 +68,9 @@ public sealed class ProductKey : BaseAuditableEntity<Guid>
 
         if (Status == ProductKeyStatus.Suspended)
             throw new InvalidOperationException("Cannot assign a suspended license key.");
+
+        if (Status == ProductKeyStatus.SyncBlocked)
+            throw new InvalidOperationException("Cannot assign a sync-blocked license key.");
 
         AssignedStoreId = storeId;
         Status = ProductKeyStatus.Active;

@@ -121,6 +121,71 @@ public class SyncPushTests : IClassFixture<CustomWebApplicationFactory>
     }
 
     [Fact]
+    public async Task PushAndPull_WhenLicenseIsSyncBlocked_Returns403AndResumesWhenReactivated()
+    {
+        var (client, storeId, _) = await EnrolledTerminalAsync();
+
+        // Set license to SyncBlocked
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IProductKeyRepository>();
+            var uow = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IUnitOfWork>();
+            var key = await keys.FindByStoreIdAsync(storeId);
+            key.Should().NotBeNull();
+            key!.SetStatus(POS.Domain.Entities.ProductKeyStatus.SyncBlocked);
+            await uow.SaveChangesAsync();
+        }
+
+        // Check activation endpoint returns SyncBlocked
+        var statusResp = await client.GetAsync($"/api/licensing/check-activation/{storeId}");
+        statusResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var statusBody = await statusResp.Content.ReadFromJsonAsync<ApiResponse<POS.Application.Licensing.StoreActivationStatusResponse>>(JsonOpts);
+        statusBody!.Data!.Status.Should().Be("SyncBlocked");
+        statusBody.Data.Message.Should().Contain("payment status");
+
+        // Push & Pull must both be refused with 403 Forbidden
+        var pushResp = await client.PostAsJsonAsync("/api/sync/push", new SyncPushRequest([Event()]));
+        pushResp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var pullResp = await client.GetAsync("/api/sync/pull?since=0&limit=10");
+        pullResp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // Reactivate to Active -> Push & Pull must immediately succeed again
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IProductKeyRepository>();
+            var uow = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IUnitOfWork>();
+            var key = await keys.FindByStoreIdAsync(storeId);
+            key!.SetStatus(POS.Domain.Entities.ProductKeyStatus.Active);
+            await uow.SaveChangesAsync();
+        }
+
+        var resumedPush = await PushAsync(client, Event());
+        resumedPush.Accepted.Should().Be(1);
+
+        var resumedPull = await client.GetAsync("/api/sync/pull?since=0&limit=10");
+        resumedPull.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Push_WhenLicenseIsSuspended_Returns403Forbidden()
+    {
+        var (client, storeId, _) = await EnrolledTerminalAsync();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IProductKeyRepository>();
+            var uow = scope.ServiceProvider.GetRequiredService<POS.Domain.Interfaces.IUnitOfWork>();
+            var key = await keys.FindByStoreIdAsync(storeId);
+            key!.SetStatus(POS.Domain.Entities.ProductKeyStatus.Suspended);
+            await uow.SaveChangesAsync();
+        }
+
+        var pushResp = await client.PostAsJsonAsync("/api/sync/push", new SyncPushRequest([Event()]));
+        pushResp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
     public async Task Push_WithTheSameEventTwiceInOneBatch_KeepsOnlyOne()
     {
         var (client, _, _) = await EnrolledTerminalAsync();

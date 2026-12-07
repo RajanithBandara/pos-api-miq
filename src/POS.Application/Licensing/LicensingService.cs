@@ -60,7 +60,13 @@ public sealed class LicensingService(
         if (key.Status == ProductKeyStatus.Suspended)
         {
             logger.LogWarning("Product key '{Key}' is suspended.", normalised);
-            return Result<ValidateProductKeyResponse>.Failure("This product license key has been suspended. Please contact support.", "key_suspended");
+            return Result<ValidateProductKeyResponse>.Failure("This product license key has been suspended. Please check your payment status or contact support.", "key_suspended");
+        }
+
+        if (key.Status == ProductKeyStatus.SyncBlocked)
+        {
+            logger.LogWarning("Product key '{Key}' is temporarily sync-blocked.", normalised);
+            return Result<ValidateProductKeyResponse>.Failure("Cloud sync is temporarily blocked for this product license key. Please check your payment status or contact support.", "key_sync_blocked");
         }
 
         if (key.AssignedStoreId.HasValue)
@@ -264,22 +270,26 @@ public sealed class LicensingService(
 
         bool isExpired = key.Status == ProductKeyStatus.Expired || (key.ExpiresAtUtc.HasValue && key.ExpiresAtUtc.Value <= DateTime.UtcNow);
         bool isSuspended = key.Status == ProductKeyStatus.Suspended;
+        bool isSyncBlocked = key.Status == ProductKeyStatus.SyncBlocked;
         bool isActive = store.IsActive && !isExpired && !isSuspended && key.Status == ProductKeyStatus.Active;
 
         string statusText = isSuspended ? "Suspended"
             : isExpired ? "Expired"
             : !store.IsActive ? "StoreInactive"
+            : isSyncBlocked ? "SyncBlocked"
             : key.Status.ToString();
 
         string message = isActive
             ? "Store license is active and valid."
-            : isSuspended
-                ? "This store's product license key has been suspended. Please contact support."
-                : isExpired
-                    ? "This store's product license key has expired."
-                    : !store.IsActive
-                        ? "This store has been deactivated."
-                        : $"Product key status is {key.Status}.";
+            : isSyncBlocked && store.IsActive && !isExpired
+                ? "Cloud sync is temporarily blocked. Please check your payment status to resume syncing. Local POS operations remain active."
+                : isSuspended
+                    ? "This store's product license key has been suspended. Please check your payment status or contact support."
+                    : isExpired
+                        ? "This store's product license key has expired. Please check your payment status to renew."
+                        : !store.IsActive
+                            ? "This store has been deactivated."
+                            : $"Product key status is {key.Status}.";
 
         return Result<StoreActivationStatusResponse>.Success(new StoreActivationStatusResponse(
             IsActive: isActive,

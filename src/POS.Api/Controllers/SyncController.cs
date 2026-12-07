@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using POS.Api.Authorization;
 using POS.Application.Common.Models;
@@ -35,6 +36,7 @@ public class SyncController : ControllerBase
     [HttpPost("push")]
     [ProducesResponseType(typeof(ApiResponse<SyncPushResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Push([FromBody] SyncPushRequest request, CancellationToken cancellationToken)
     {
@@ -44,7 +46,20 @@ public class SyncController : ControllerBase
         var result = await _ingest.PushAsync(storeId, terminalId, request, cancellationToken);
 
         if (result.IsFailure)
+        {
+            if (result.ErrorCode is SyncIngestService.CodeSyncBlocked or SyncIngestService.CodeLicenseBlocked)
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    ApiResponse<object>.Fail(
+                        result.Error!,
+                        result.ErrorCode == SyncIngestService.CodeSyncBlocked
+                            ? "Sync temporarily blocked"
+                            : "Application activation blocked"));
+            }
+
             return BadRequest(ApiResponse<object>.Fail(result.Error!, "Push refused"));
+        }
 
         var pushed = result.Value!;
         var message = pushed.Rejected > 0
@@ -64,6 +79,7 @@ public class SyncController : ControllerBase
     [HttpGet("pull")]
     [ProducesResponseType(typeof(ApiResponse<SyncPullResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Pull(
         [FromQuery] long since = 0,
@@ -76,7 +92,20 @@ public class SyncController : ControllerBase
         var result = await _ingest.PullAsync(storeId, terminalId, since, limit, cancellationToken);
 
         if (result.IsFailure)
+        {
+            if (result.ErrorCode is SyncIngestService.CodeSyncBlocked or SyncIngestService.CodeLicenseBlocked)
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    ApiResponse<object>.Fail(
+                        result.Error!,
+                        result.ErrorCode == SyncIngestService.CodeSyncBlocked
+                            ? "Sync temporarily blocked"
+                            : "Application activation blocked"));
+            }
+
             return BadRequest(ApiResponse<object>.Fail(result.Error!, "Pull refused"));
+        }
 
         return Ok(ApiResponse<SyncPullResponse>.Ok(result.Value!));
     }

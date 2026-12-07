@@ -21,6 +21,8 @@ public interface ISyncIngestService
 public sealed class SyncIngestService(
     ISyncEventRepository events,
     ITerminalRepository terminals,
+    IStoreRepository stores,
+    IProductKeyRepository productKeys,
     IUnitOfWork unitOfWork,
     ILogger<SyncIngestService> logger) : ISyncIngestService
 {
@@ -39,6 +41,8 @@ public sealed class SyncIngestService(
     public const string CodeEmptyBatch = "empty_batch";
     public const string CodeBatchTooLarge = "batch_too_large";
     public const string CodeInvalidCursor = "invalid_cursor";
+    public const string CodeSyncBlocked = "sync_blocked";
+    public const string CodeLicenseBlocked = "license_blocked";
 
     private static readonly HashSet<string> KnownAggregateTypes = new(StringComparer.Ordinal)
     {
@@ -53,6 +57,10 @@ public sealed class SyncIngestService(
         SyncPushRequest request,
         CancellationToken cancellationToken = default)
     {
+        var licenseBlock = await CheckSyncAllowedAsync(storeId, cancellationToken);
+        if (licenseBlock is not null)
+            return Result<SyncPushResponse>.Failure(licenseBlock.Value.Message, licenseBlock.Value.Code);
+
         if (request.Events is null || request.Events.Count == 0)
             return Result<SyncPushResponse>.Failure("A push must contain at least one event.", CodeEmptyBatch);
 
@@ -172,6 +180,10 @@ public sealed class SyncIngestService(
         int? limit,
         CancellationToken cancellationToken = default)
     {
+        var licenseBlock = await CheckSyncAllowedAsync(storeId, cancellationToken);
+        if (licenseBlock is not null)
+            return Result<SyncPullResponse>.Failure(licenseBlock.Value.Message, licenseBlock.Value.Code);
+
         if (since < 0)
             return Result<SyncPullResponse>.Failure("The cursor cannot be negative.", CodeInvalidCursor);
 
@@ -190,6 +202,58 @@ public sealed class SyncIngestService(
 
         return Result<SyncPullResponse>.Success(
             new SyncPullResponse(feed, page.NextCursor, page.HasMore));
+    }
+
+    private async Task<(string Code, string Message)?> CheckSyncAllowedAsync(
+        Guid storeId,
+        CancellationToken cancellationToken)
+    {
+        var store = await stores.FindByIdAsync(storeId, cancellationToken);
+        if (store is null || !store.IsActive)
+        {
+            logger.LogWarning("Sync blocked for store {StoreId}: store not found or inactive.", storeId);
+            return (CodeLicenseBlocked,
+                "Cloud sync is temporarily blocked because this store account is inactive. Please check your payment status or contact support.");
+        }
+
+        var key = await productKeys.FindByStoreIdAsync(storeId, cancellationToken);
+        if (key is null)
+        {
+            // Legacy stores provisioned without a commercial product key are allowed while active.
+            return null;
+        }
+
+        if (key.Status == ProductKeyStatus.SyncBlocked)
+        {
+            logger.LogWarning("Sync blocked for store {StoreId} (Key {KeyCode}): status is SyncBlocked.", storeId, key.KeyCode);
+            return (CodeSyncBlocked,
+                "Cloud sync is temporarily blocked. Please check your payment status to resume syncing. Local POS operations remain active.");
+        }
+
+        bool isExpired = key.Status == ProductKeyStatus.Expired ||
+                         (key.ExpiresAtUtc.HasValue && key.ExpiresAtUtc.Value <= DateTime.UtcNow);
+        if (isExpired)
+        {
+            logger.LogWarning("Sync blocked for store {StoreId} (Key {KeyCode}): license expired.", storeId, key.KeyCode);
+            return (CodeLicenseBlocked,
+                "Cloud sync is temporarily blocked because your product license has expired. Please check your payment status to renew.");
+        }
+
+        if (key.Status == ProductKeyStatus.Suspended)
+        {
+            logger.LogWarning("Sync blocked for store {StoreId} (Key {KeyCode}): license suspended.", storeId, key.KeyCode);
+            return (CodeLicenseBlocked,
+                "Cloud sync is blocked because this application activation is suspended. Please check your payment status or contact support.");
+        }
+
+        if (key.Status != ProductKeyStatus.Active)
+        {
+            logger.LogWarning("Sync blocked for store {StoreId} (Key {KeyCode}): status is {Status}.", storeId, key.KeyCode, key.Status);
+            return (CodeLicenseBlocked,
+                $"Cloud sync is temporarily blocked (license status: {key.Status}). Please check your payment status or contact support.");
+        }
+
+        return null;
     }
 
     /// <summary>
